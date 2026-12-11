@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14161a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Bobo Bot · Control</title>
+<style>
+  :root { --fondo:#14161a; --tarjeta:#22262d; --borde:#3a404a; --texto:#f2f4f7; --verde:#1f9d55;
+          --amarillo:#f2c230; --rojo:#e04848; --azul:#2f7de1; --morado:#7b4bc4; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--fondo); color:var(--texto); font:17px/1.4 system-ui, "Segoe UI", Roboto, sans-serif; }
+  header { display:flex; align-items:center; gap:10px; padding:14px 16px; position:sticky; top:0;
+           background:var(--fondo); border-bottom:1px solid var(--borde); z-index:2; }
+  header h1 { font-size:21px; margin:0; flex:1; }
+  main { padding:12px; max-width:1200px; margin:0 auto; display:grid; gap:12px;
+         grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); }
+  .tarjeta { background:var(--tarjeta); border:1px solid var(--borde); border-radius:12px; padding:14px; }
+  .cab { display:flex; align-items:center; gap:8px; }
+  .nombre { font-size:20px; font-weight:700; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pc { font-size:14px; }
+  .estado { font-weight:800; font-size:14px; padding:4px 10px; border-radius:20px; color:#111; white-space:nowrap; }
+  .marcha { background:var(--verde); color:#fff; } .pausa { background:var(--amarillo); }
+  .detenido { background:var(--rojo); color:#fff; } .fuera { background:#5a606b; color:#fff; }
+  .datos { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; margin:12px 0 8px; font-size:15px; }
+  .datos b { font-size:17px; }
+  .barra { height:14px; background:#3a404a; border-radius:7px; overflow:hidden; margin-top:3px; }
+  .barra div { height:100%; background:var(--rojo); }
+  .linea { font-size:15px; margin:6px 0; word-break:break-word; }
+  .botones { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; margin-top:10px; }
+  button { font:inherit; font-weight:700; border:0; border-radius:10px; padding:12px 6px; color:#fff;
+           background:var(--azul); cursor:pointer; min-height:48px; }
+  button:active { transform:scale(.97); }
+  button:disabled { opacity:.45; }
+  .b-verde { background:var(--verde); } .b-amarillo { background:var(--amarillo); color:#111; }
+  .b-rojo { background:var(--rojo); } .b-morado { background:var(--morado); }
+  .ancho { grid-column:1 / -1; }
+  img.captura { width:100%; border-radius:8px; margin-top:10px; border:1px solid var(--borde); }
+  #acceso { max-width:460px; margin:40px auto; padding:0 16px; }
+  #acceso input { width:100%; font:700 20px Consolas, monospace; padding:12px; border-radius:10px;
+                  border:2px solid var(--borde); background:#0e1013; color:var(--texto); text-transform:uppercase; }
+  #acceso button { width:100%; margin-top:12px; }
+  .aviso { font-weight:700; color:var(--amarillo); }
+  .error { font-weight:700; color:#ff7a7a; }
+  #dialogo { position:fixed; inset:0; background:rgba(0,0,0,.7); display:none; align-items:center;
+             justify-content:center; padding:16px; z-index:5; }
+  #dialogo .caja { background:var(--tarjeta); border:1px solid var(--borde); border-radius:14px; padding:18px;
+                   max-width:420px; width:100%; }
+  #dialogo .caja p { margin:0 0 14px; font-size:18px; font-weight:600; }
+  #dialogo .botones { grid-template-columns:1fr; }
+  .vacio { grid-column:1 / -1; text-align:center; padding:30px 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Bobo Bot · Control</h1>
+  <button id="salir" class="b-morado" style="display:none;min-height:40px;padding:8px 12px">Cambiar código</button>
+</header>
+
+<section id="acceso">
+  <p>Pon el <b>código de control</b> de tu Bobo Bot (Opciones &gt; App de control).</p>
+  <input id="codigo" autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX">
+  <button id="entrar" class="b-verde">Entrar</button>
+  <p id="error-acceso" class="error"></p>
+</section>
+
+<main id="bots" style="display:none"></main>
+
+<div id="dialogo"><div class="caja"><p id="dialogo-texto"></p><div class="botones" id="dialogo-botones"></div></div></div>
+
+<script>
+// Función «control» de Supabase (nube/7_control.ts)
+const URL_NUBE = "https://farlgirgiowqdguwxwne.supabase.co/functions/v1/control";
+let codigo = localStorage.getItem("bobo-codigo") || "";
+const capturas = {};          // personaje -> imagen base64
+let temporizador = null;
+
+async function nube(datos) {
+  const r = await fetch(URL_NUBE, { method: "POST", headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ codigo, ...datos }) });
+  if (r.status === 403) throw new Error("codigo");
+  if (!r.ok) throw new Error("La nube respondió " + r.status);
+  return r.json();
+}
+
+function esc(t) { return String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+function pintar(bots, ahora) {
+  const main = document.getElementById("bots");
+  if (!bots.length) {
+    main.innerHTML = '<div class="vacio tarjeta">Ningún Bobo Bot con este código.<br>En cada PC: Opciones &gt; App de control, pon este código y enciende «Manejar este Bobo Bot desde el móvil».</div>';
+    return;
+  }
+  main.innerHTML = bots.map((b) => {
+    const e = b.estado || {};
+    const fuera = (new Date(ahora) - new Date(b.visto)) / 1000 > 20;
+    const [clase, texto] = fuera ? ["fuera", "SIN CONEXIÓN"]
+      : e.marcha === "en marcha" ? ["marcha", "EN MARCHA"]
+      : e.marcha === "en pausa" ? ["pausa", "EN PAUSA"] : ["detenido", "DETENIDO"];
+    const vida = e.vida == null ? "—" : Math.round(e.vida) + " %";
+    const nivel = e.nivel == null ? "—" : e.nivel + (e.pct == null ? "" : ` (${Number(e.pct).toFixed(1)} %)`);
+    const p = esc(b.personaje);
+    const dis = fuera ? "disabled" : "";
+    return `<div class="tarjeta" data-p="${p}">
+      <div class="cab"><div class="nombre">${p}</div><span class="estado ${clase}">${texto}</span></div>
+      <div class="pc">PC: ${esc(b.pc)}${fuera ? " · visto " + new Date(b.visto).toLocaleTimeString() : ""}</div>
+      <div class="datos">
+        <div>Vida<br><b>${vida}</b><div class="barra"><div style="width:${e.vida ?? 0}%"></div></div></div>
+        <div>Nivel<br><b>${nivel}</b></div>
+        <div>Zona<br><b>${esc(e.zona) || "—"}</b></div>
+        <div>Combate<br><b>${e.combate ? "En combate" : "Fuera"}</b></div>
+      </div>
+      ${e.juego === false ? '<div class="linea aviso">No encuentra la ventana del juego.</div>' : ""}
+      ${e.aviso ? `<div class="linea aviso">${esc(e.aviso)}</div>` : ""}
+      <div class="linea"><b>Último:</b> ${esc(e.accion) || "—"}</div>
+      ${e.respuesta ? `<div class="linea"><b>Respuesta:</b> ${esc(e.respuesta)}</div>` : ""}
+      <div class="botones">
+        <button class="b-verde" ${dis} data-o="iniciar">▶ Iniciar</button>
+        <button class="b-amarillo" ${dis} data-o="pausar">⏸ Pausar</button>
+        <button class="b-rojo" ${dis} data-o="detener">■ Detener</button>
+        <button ${dis} data-o="captura">📸 Captura</button>
+        <button ${dis} data-o="registrar">🎒 Registrar</button>
+        <button ${dis} data-o="trueque">🤝 Trueque</button>
+        <button class="b-morado ancho" ${dis} data-o="desconectar">🔌 Desconectar</button>
+      </div>
+      ${capturas[b.personaje] ? `<img class="captura" src="data:image/jpeg;base64,${capturas[b.personaje]}">` : ""}
+    </div>`;
+  }).join("");
+}
+
+async function refrescar() {
+  try {
+    const r = await nube({ accion: "lista" });
+    pintar(r.bots || [], r.ahora);
+  } catch (e) {
+    if (e.message === "codigo") { salir("El código no es válido."); return; }
+    document.getElementById("bots").innerHTML = `<div class="vacio tarjeta error">No puedo conectar con la nube (${esc(e.message)}). Lo vuelvo a probar…</div>`;
+  }
+}
+
+async function orden(personaje, que) {
+  try { await nube({ accion: "orden", personaje, orden: que }); setTimeout(refrescar, 3500); }
+  catch (e) { alert("No se pudo mandar: " + e.message); }
+}
+
+async function pedirCaptura(personaje) {
+  await orden(personaje, "captura");
+  setTimeout(async () => {
+    try {
+      const r = await nube({ accion: "captura", personaje });
+      if (r.captura) { capturas[personaje] = r.captura; refrescar(); }
+    } catch (e) { /* se verá en el siguiente intento */ }
+  }, 6000);
+}
+
+function preguntar(texto, opciones) {
+  const d = document.getElementById("dialogo");
+  document.getElementById("dialogo-texto").textContent = texto;
+  const cont = document.getElementById("dialogo-botones");
+  cont.innerHTML = "";
+  for (const [etiqueta, clase, accion] of opciones) {
+    const b = document.createElement("button");
+    b.textContent = etiqueta; b.className = clase;
+    b.onclick = () => { d.style.display = "none"; if (accion) accion(); };
+    cont.appendChild(b);
+  }
+  d.style.display = "flex";
+}
+
+function desconectar(p) {
+  preguntar(`${p} · Desconectar: ¿qué quieres hacer?`, [
+    ["Desconectar", "b-morado", () => preguntar(`¿Seguro que quieres desconectar a ${p} y cerrar el juego? El ordenador sigue encendido.`,
+      [["Sí, desconectar", "b-rojo", () => orden(p, "desconectar_si")], ["No", "", null]])],
+    ["Desconectar y apagar", "b-rojo", () => preguntar(`¿Seguro que quieres desconectar a ${p} y APAGAR el ordenador?`,
+      [["Sí, desconectar y apagar", "b-rojo", () => orden(p, "desconectar_apagar_si")], ["No", "", null]])],
+    ["No", "", null],
+  ]);
+}
+
+function entrar() {
+  const v = document.getElementById("codigo").value.trim().toUpperCase();
+  if (v.length < 12) { document.getElementById("error-acceso").textContent = "El código es más largo."; return; }
+  codigo = v; localStorage.setItem("bobo-codigo", v); empezar();
+}
+
+function salir(motivo) {
+  clearInterval(temporizador); localStorage.removeItem("bobo-codigo"); codigo = "";
+  document.getElementById("acceso").style.display = "";
+  document.getElementById("bots").style.display = "none";
+  document.getElementById("salir").style.display = "none";
+  document.getElementById("error-acceso").textContent = motivo || "";
+}
+
+function empezar() {
+  document.getElementById("acceso").style.display = "none";
+  document.getElementById("bots").style.display = "";
+  document.getElementById("salir").style.display = "";
+  refrescar();
+  clearInterval(temporizador);
+  temporizador = setInterval(() => { if (!document.hidden) refrescar(); }, 3000);
+}
+
+document.getElementById("bots").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-o]");
+  if (!b || b.disabled) return;
+  const p = b.closest(".tarjeta").dataset.p, o = b.dataset.o;
+  if (o === "captura") pedirCaptura(p);
+  else if (o === "desconectar") desconectar(p);
+  else orden(p, o);
+});
+document.getElementById("entrar").onclick = entrar;
+document.getElementById("codigo").addEventListener("keydown", (e) => { if (e.key === "Enter") entrar(); });
+document.getElementById("salir").onclick = () => salir("");
+if (codigo) empezar();
+</script>
+</body>
+</html>
